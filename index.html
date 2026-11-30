@@ -106,6 +106,12 @@ nav button[aria-current="page"] { color: var(--ink); font-weight: 600; backgroun
   section.active { animation: in .25s ease-out; }
   @keyframes in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 }
+.msg { padding: 10px 12px; border-radius: 14px; max-width: 88%; white-space: pre-wrap; word-break: break-word; }
+.msg.voce { margin-left: auto; background: var(--pine); color: #fff; }
+.msg.ia { background: var(--paper); border: 1px solid var(--line); }
+.msg.sistema { color: var(--muted); font-style: italic; max-width: 100%; }
+#chat { display: grid; gap: 10px; max-height: 50vh; overflow-y: auto; margin-bottom: 12px; }
+.pequeno { font-size: 0.85rem; color: var(--muted); margin: 0 0 10px; }
 </style>
 </head>
 <body>
@@ -179,6 +185,26 @@ nav button[aria-current="page"] { color: var(--ink); font-weight: 600; backgroun
   <div class="card"><ul id="listaLembretes"></ul></div>
 </section>
 
+<section id="assistente" aria-label="Assistente">
+  <h2>Assistente</h2>
+  <div class="card" id="cardChave">
+    <p class="pequeno">Cole sua chave gratuita do Gemini (Google AI Studio). Ela fica salva só neste aparelho.</p>
+    <form id="formChave">
+      <input id="chaveTexto" type="password" placeholder="Chave da API do Gemini" required autocomplete="off">
+      <button class="primary" type="submit">Salvar chave</button>
+    </form>
+    <button class="primary" id="btnTrocarChave" type="button" style="display:none;background:var(--card);color:var(--ink);border:1px solid var(--line)">Trocar chave</button>
+  </div>
+  <div class="card">
+    <p class="pequeno" id="contador"></p>
+    <div id="chat"></div>
+    <form id="formPergunta">
+      <textarea id="pergunta" placeholder="Escreva sua pergunta" required maxlength="2000"></textarea>
+      <button class="primary" type="submit">Perguntar</button>
+    </form>
+  </div>
+</section>
+
 </main>
 
 <nav aria-label="Seções">
@@ -186,6 +212,7 @@ nav button[aria-current="page"] { color: var(--ink); font-weight: 600; backgroun
   <button data-alvo="gastos">Gastos</button>
   <button data-alvo="anotacoes">Notas</button>
   <button data-alvo="lembretes">Lembretes</button>
+  <button data-alvo="assistente">Assistente</button>
 </nav>
 
 <script>
@@ -360,7 +387,113 @@ document.getElementById("formLembrete").onsubmit = e => {
   e.target.reset(); salvar(); renderLembretes();
 };
 
+/* Assistente (Gemini) */
+const CHAVE_IA = "centrale-gemini-key";
+const CONTA_IA = "centrale-gemini-contagem";
+const MODELO = "gemini-2.5-flash";
+const LIMITE_AVISO = 15;
+
+function getChave() { try { return localStorage.getItem(CHAVE_IA) || ""; } catch (e) { return ""; } }
+function lerContagem() {
+  const hoje = new Date().toLocaleDateString("pt-BR");
+  try {
+    const c = JSON.parse(localStorage.getItem(CONTA_IA) || "null");
+    if (c && c.dia === hoje) return c;
+  } catch (e) {}
+  return { dia: hoje, n: 0 };
+}
+function gravarContagem(c) { try { localStorage.setItem(CONTA_IA, JSON.stringify(c)); } catch (e) {} }
+function renderContador() {
+  const c = lerContagem();
+  document.getElementById("contador").textContent =
+    "Perguntas hoje: " + c.n + ". Aviso ao chegar em " + LIMITE_AVISO + ". O contador zera à meia-noite.";
+}
+function mostrarChave() {
+  const tem = !!getChave();
+  document.getElementById("formChave").style.display = tem ? "none" : "grid";
+  document.getElementById("btnTrocarChave").style.display = tem ? "" : "none";
+}
+function addMsg(texto, tipo) {
+  const d = document.createElement("div");
+  d.className = "msg " + tipo;
+  d.textContent = texto;
+  const box = document.getElementById("chat");
+  box.append(d);
+  box.scrollTop = box.scrollHeight;
+  return d;
+}
+
+document.getElementById("formChave").onsubmit = e => {
+  e.preventDefault();
+  const valor = document.getElementById("chaveTexto").value.trim();
+  try { localStorage.setItem(CHAVE_IA, valor); } catch (err) { alert("Não consegui salvar a chave neste navegador."); return; }
+  e.target.reset();
+  mostrarChave();
+  addMsg("Chave salva. Pode perguntar.", "sistema");
+};
+document.getElementById("btnTrocarChave").onclick = () => {
+  try { localStorage.removeItem(CHAVE_IA); } catch (e) {}
+  mostrarChave();
+};
+
+document.getElementById("formPergunta").onsubmit = async e => {
+  e.preventDefault();
+  const campo = document.getElementById("pergunta");
+  const texto = campo.value.trim();
+  const chave = getChave();
+  if (!texto) return;
+  if (!chave) { addMsg("Salve sua chave do Gemini antes de perguntar.", "sistema"); return; }
+
+  const c = lerContagem();
+  if (c.n >= LIMITE_AVISO && !confirm("Você já fez " + c.n + " perguntas hoje. Continuar pode atingir o limite gratuito do Google. Quer seguir?")) return;
+
+  campo.value = "";
+  addMsg(texto, "voce");
+  const aguarde = addMsg("Pensando...", "sistema");
+
+  try {
+    const r = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models/" + MODELO + ":generateContent?key=" + encodeURIComponent(chave),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: texto }] }] })
+      }
+    );
+
+    if (r.status === 429) {
+      aguarde.className = "msg sistema";
+      aguarde.textContent = "Limite diário atingido. Tente de novo amanhã, quando o Google renovar a cota gratuita.";
+      return;
+    }
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      aguarde.className = "msg sistema";
+      aguarde.textContent = "Erro " + r.status + ": " + ((d.error && d.error.message) || "não consegui responder.");
+      return;
+    }
+
+    const dados = await r.json();
+    const resposta = ((dados.candidates && dados.candidates[0] && dados.candidates[0].content && dados.candidates[0].content.parts) || [])
+      .map(p => p.text || "").join("") || "Sem resposta.";
+    aguarde.className = "msg ia";
+    aguarde.textContent = resposta;
+
+    const novo = { dia: c.dia, n: c.n + 1 };
+    gravarContagem(novo);
+    renderContador();
+    if (novo.n === LIMITE_AVISO) {
+      addMsg("Você chegou a " + LIMITE_AVISO + " perguntas hoje. Se o Google bloquear, a cota volta no dia seguinte.", "sistema");
+    }
+  } catch (err) {
+    aguarde.className = "msg sistema";
+    aguarde.textContent = "Falha de conexão. Verifique a internet e tente de novo.";
+  }
+};
+
 carregar();
+mostrarChave();
+renderContador();
 renderTarefas(); renderGastos(); renderNotas(); renderLembretes();
 </script>
 </body>
