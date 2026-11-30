@@ -390,7 +390,7 @@ document.getElementById("formLembrete").onsubmit = e => {
 /* Assistente (Gemini) */
 const CHAVE_IA = "centrale-gemini-key";
 const CONTA_IA = "centrale-gemini-contagem";
-const MODELO = "gemini-2.5-flash";
+const MODELO = "gemini-3.8-flash";
 const LIMITE_AVISO = 15;
 
 function getChave() { try { return localStorage.getItem(CHAVE_IA) || ""; } catch (e) { return ""; } }
